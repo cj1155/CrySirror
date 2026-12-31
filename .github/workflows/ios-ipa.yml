@@ -1,0 +1,67 @@
+name: Build CrySirror iOS IPA (Xcode 27.3 / iPhone Duo)
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: 'Bundle ID (change if sideload signing conflicts)'
+        required: false
+        default: 'org.crysirror.player'
+  push:
+    branches: [ main ]
+
+jobs:
+  ios-ipa:
+    # Apple Silicon macOS 27 runner with Xcode 27.3 / iOS 27.3 SDK (iPhone Duo support)
+    runs-on: xcode-27
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 27.3 (iOS 27.3 SDK)
+        run: |
+          if [ -d /Applications/Xcode_27.3.app ]; then
+            sudo xcode-select -s /Applications/Xcode_27.3.app
+          else
+            sudo xcode-select -s /Applications/Xcode.app
+          fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          VER="$(xcodebuild -version | head -n1 | awk '{print $2}')"
+          MAJOR="${VER%%.*}"; MINOR="${VER#*.}"; MINOR="${MINOR%%.*}"
+          if [ "$MAJOR" -lt 27 ] || { [ "$MAJOR" -eq 27 ] && [ "$MINOR" -lt 1 ]; }; then
+            echo "::error::Xcode 27.1+ is required for iPhone Duo; got $VER"
+            exit 1
+          fi
+
+      - name: Install XcodeGen and Rust iOS targets
+        run: |
+          rustc --version
+          brew install xcodegen
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+
+      - name: Build Release iOS app (arm64, latest iOS SDK)
+        run: python3 tools/package_platform.py ios
+
+      - name: Package unsigned IPA for local sideload signing
+        env:
+          BUNDLE_ID: ${{ inputs.bundle_id || 'org.crysirror.player' }}
+        run: |
+          APP="target/platform/apple/Build/Products/Release-iphoneos/CrySirror.app"
+          test -d "$APP" || { echo "::error::CrySirror.app not found"; exit 1; }
+          plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$APP/Info.plist"
+          SDK_VER="$(xcrun --sdk iphoneos --show-sdk-version)"
+          mkdir -p target/platform/Payload
+          cp -R "$APP" target/platform/Payload/CrySirror.app
+          cd target/platform
+          zip -qry "CrySirror-iOS${SDK_VER}-unsigned.ipa" Payload
+          echo "IPA_PATH=target/platform/CrySirror-iOS${SDK_VER}-unsigned.ipa" >> "$GITHUB_ENV"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CrySirror-iOS-unsigned-IPA
+          path: ${{ env.IPA_PATH }}
+          if-no-files-found: error
+          retention-days: 14
